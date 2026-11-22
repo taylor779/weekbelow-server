@@ -501,11 +501,12 @@ module.exports = function mountMcpConnector(deps) {
   // ── Priorities (same rules as the native Priority Board, Features/Dashboard/Priorities.swift) ──
   // Projects and loose studio tasks (app_state.tasks) both carry
   // priority = { shoot, edit, board, note, updatedAt, updatedBy, via }; shoot/edit are 1-based ranks shared on that board.
-  const BOARDS = ['shoot', 'edit'];
+  // admin = standalone to-dos only (today / this week), shown above shoot.
+  const BOARDS = ['admin', 'shoot', 'edit'];
   const studioToday = () => new Date().toLocaleDateString('en-CA', { timeZone: process.env.STUDIO_TZ || 'Pacific/Auckland' });
   const rankOf = (x, b) => { const r = Number(((x && x.priority) || {})[b]); return r > 0 ? r : null; };
   function onBoard(p, b, today) {
-    if (!p || p.status === 'done' || p.status === 'archived') return false;
+    if (!p || p.status === 'done' || p.status === 'archived' || b === 'admin') return false;
     if (rankOf(p, b) != null) return true;
     const last = p.shootEnd || p.shootStart || '';
     const edit = p.status === 'postproduction' || (p.status === 'production' && !!last && last < today);
@@ -537,9 +538,10 @@ module.exports = function mountMcpConnector(deps) {
     x.priority = Object.assign({}, x.priority || {}, { updatedAt: nowIso(), updatedBy: st.memberName, via: 'ai' });
   }
   // An item ref is a loose task id (task-…) or a project id / exact name.
-  function findItem(row, ref) {
+  function findItem(row, ref, board) {
     const t = (row.tasks || []).find(t => t && same(t.id, ref));
     if (t) { if (t.done) throw fail('Task “' + t.name + '” is already done.'); return { kind: 'task', key: 't:' + t.id }; }
+    if (board === 'admin') throw fail('The admin board only holds standalone tasks (task-… ids). “' + ref + '” isn’t one.');
     const p = findProject(row, ref, false, true).p;
     if (p.status === 'done' || p.status === 'archived') throw fail('Project “' + p.name + '” isn’t active.');
     return { kind: 'project', key: 'p:' + p.id };
@@ -1157,7 +1159,7 @@ module.exports = function mountMcpConnector(deps) {
         type: 'object', required: ['name'],
         properties: { ...agencyProp, project_id: { type: 'string', description: 'Optional project id or exact name' }, stage: { type: 'string', description: 'e.g. Pre-Production, Production, Post Production' },
           name: { type: 'string' }, assignee_member_id: { type: 'string' }, due_date: { type: 'string' }, notes: { type: 'string' },
-          priority_board: { type: 'string', enum: BOARDS, description: 'Loose tasks only: put it on the Priority Board ("shoot" or "edit"), ranked after what is already ranked there' } },
+          priority_board: { type: 'string', enum: BOARDS, description: 'Loose tasks only: put it on the Priority Board ("admin" for studio to-dos to tick off today / this week, or "shoot" / "edit"), ranked after what is already ranked there. Give admin tasks a due_date (today, or this Friday for "this week")' } },
       },
       async run(a, ctx) {
         const st = await studio(ctx, a.agency_id);
@@ -1183,11 +1185,14 @@ module.exports = function mountMcpConnector(deps) {
           });
           return { ok: true, task_id: id, project_id: p.id, project: p.name, stage: stageName };
         }
-        const id = 'task-' + Date.now();
+        let id = 'task-' + Date.now();
         const pb = a.priority_board ? String(a.priority_board) : '';
-        if (pb && !BOARDS.includes(pb)) throw fail('priority_board must be "shoot" or "edit".');
+        if (pb && !BOARDS.includes(pb)) throw fail('priority_board must be "admin", "shoot" or "edit".');
         let rank = null;
         await writeProjects(st, pb ? 'tasks,projects,deleted_projects' : 'tasks', (row) => {
+          let ms = Date.now();
+          while ((row.tasks || []).some(t => t && t.id === 'task-' + ms)) ms++;
+          id = 'task-' + ms;
           const t = { id, name, desc: clean(a.notes, 4000), dueDate: a.due_date || '', userId: assignee, done: false, timeLog: [], notes: [], social: false, hold: false, createdAt: nowIso(), dependsOn: [] };
           if (pb) {
             rank = boardItems(row, pb).filter(i => i.rank != null).length + 1;
@@ -1327,14 +1332,14 @@ module.exports = function mountMcpConnector(deps) {
     },
     {
       name: 'bsmnt_get_priorities', title: 'Get shoot and edit priorities', annotations: RO,
-      description: 'The studio\'s Priority Board, exactly as the BSMNT app shows it on the wall: "shoot" (projects still to shoot) and "edit" (projects in post), each in priority order. Items are projects (kind "project") or standalone studio tasks (kind "task", ids like task-…). rank 1 is most important; rank null means not ranked yet (listed after the ranked items, by shoot / due date). Each item has dates, a priority note, and for projects task progress and open client requests. Edit projects also carry delivery_state (editing, sent, revisions, approved, delivered), waiting_on (us / client / nobody), delivery_state_since and missing_delivery_date.',
+      description: 'The studio\'s Priority Board, exactly as the BSMNT app shows it on the wall: "admin" (standalone to-dos for today / this week, top of the board), "shoot" (projects still to shoot) and "edit" (projects in post), each in priority order. Items are projects (kind "project") or standalone studio tasks (kind "task", ids like task-…). rank 1 is most important; rank null means not ranked yet (listed after the ranked items, by shoot / due date). Each item has dates, a priority note, and for projects task progress and open client requests. Edit projects also carry delivery_state (editing, sent, revisions, approved, delivered), waiting_on (us / client / nobody), delivery_state_since and missing_delivery_date.',
       inputSchema: { type: 'object', properties: { ...agencyProp } },
       async run(a, ctx) {
         const st = await studio(ctx, a.agency_id);
         const row = await readState(st.agencyId, 'projects,tasks,clients,deleted_projects,brand');
         const shoot = boardView(row, 'shoot'), edit = boardView(row, 'edit');
         const eps = edit.filter(x => x.kind === 'project');
-        return { studio: st.studioName, today: studioToday(),
+        return { studio: st.studioName, today: studioToday(), admin: boardView(row, 'admin'),
           edit_summary: { waiting_on_us: eps.filter(x => x.waiting_on === 'us').length, waiting_on_client: eps.filter(x => x.waiting_on === 'client').length,
             delivered: eps.filter(x => x.waiting_on === 'nobody').length, missing_delivery_date: eps.filter(x => x.missing_delivery_date).map(x => x.name) },
           shoot, edit };
@@ -1342,7 +1347,7 @@ module.exports = function mountMcpConnector(deps) {
     },
     {
       name: 'bsmnt_set_priorities', title: 'Set shoot or edit priorities', annotations: RW,
-      description: 'Set the running order of one board ("shoot" or "edit"). item_ids is the full new order, most important first: project ids (or exact names) and/or standalone task ids (task-…). They get ranks 1…n; every other item on that board goes back to unranked (projects sort by date; tasks stay on the board). A task listed here joins this board. Empty list clears the order. Optional notes: { item_id: "short note shown on the board" } (empty string removes). To put a brand-new standalone task on the board use bsmnt_add_task with priority_board. Call bsmnt_get_priorities first and confirm big reshuffles with the user.',
+      description: 'Set the running order of one board ("admin", "shoot" or "edit"); admin takes task ids only. item_ids is the full new order, most important first: project ids (or exact names) and/or standalone task ids (task-…). They get ranks 1…n; every other item on that board goes back to unranked (projects sort by date; tasks stay on the board). A task listed here joins this board. Empty list clears the order. Optional notes: { item_id: "short note shown on the board" } (empty string removes). To put a brand-new standalone task on the board use bsmnt_add_task with priority_board. Call bsmnt_get_priorities first and confirm big reshuffles with the user.',
       inputSchema: {
         type: 'object', required: ['board', 'item_ids'],
         properties: {
@@ -1356,15 +1361,15 @@ module.exports = function mountMcpConnector(deps) {
         const st = await studio(ctx, a.agency_id);
         needManage(st);
         const b = String(a.board || '');
-        if (!BOARDS.includes(b)) throw fail('board must be "shoot" or "edit".');
+        if (!BOARDS.includes(b)) throw fail('board must be "admin", "shoot" or "edit".');
         const refs = Array.isArray(a.item_ids) ? a.item_ids : Array.isArray(a.project_ids) ? a.project_ids : null;
         if (!refs) throw fail('item_ids must be a list.');
         if (refs.length > 100) throw fail('At most 100 items.');
         let noted = 0;
         await writeProjects(st, 'projects,tasks,activity,deleted_projects', (row) => {
-          const keys = refs.map(ref => findItem(row, ref).key);
+          const keys = refs.map(ref => findItem(row, ref, b).key);
           const order = keys.filter((k, i) => keys.indexOf(k) === i);
-          const notes = new Map(Object.entries(a.notes || {}).map(([ref, v]) => [findItem(row, ref).key, clean(v, 300).trim()]));
+          const notes = new Map(Object.entries(a.notes || {}).map(([ref, v]) => [findItem(row, ref, b).key, clean(v, 300).trim()]));
           noted = notes.size;
           const apply = (x, key, isTask) => {
             const want = order.indexOf(key) + 1 || null;
@@ -1378,7 +1383,7 @@ module.exports = function mountMcpConnector(deps) {
             stampPriority(q, st);
             return q;
           };
-          const projects = (row.projects || []).map(p => (!p || p.status === 'done' || p.status === 'archived') ? p : apply(p, 'p:' + p.id, false));
+          const projects = (row.projects || []).map(p => (!p || p.status === 'done' || p.status === 'archived' || (b === 'admin' && rankOf(p, b) == null)) ? p : apply(p, 'p:' + p.id, false));
           const tasks = (row.tasks || []).map(t => (!t || t.done) ? t : apply(t, 't:' + t.id, true));
           const activity = [{ icon: '🎯', text: 'set the ' + b + ' priorities' + VIA, user: st.memberName, time: nowIso(), read: false }].concat(row.activity || []).slice(0, 50);
           return { projects, tasks, activity };
@@ -1480,7 +1485,7 @@ const INSTRUCTIONS = [
   'Ask before replacing a shot list, run sheet or storyboard that already has content the user did not give you.',
   'Everything else (tasks, time, team, quotes, equipment, crew, briefs, client messages, flight ops, etc.): bsmnt_read_studio_data with a section; time sheets: bsmnt_get_time_logs.',
   'You can add and edit tasks, time entries, clients and client requests. Nothing can be deleted through these tools: tell the user to delete in the app.',
-  'Priorities: the studio keeps a shoot and an edit running order on a wall screen. Read it with bsmnt_get_priorities; reorder with bsmnt_set_priorities (full order, most important first) and add context with notes. The board can hold standalone tasks too: bsmnt_add_task with priority_board.',
+  'Priorities: the studio keeps a shoot and an edit running order on a wall screen. Read it with bsmnt_get_priorities; reorder with bsmnt_set_priorities (full order, most important first) and add context with notes. The board can hold standalone tasks too: bsmnt_add_task with priority_board. Admin (top of the board) is for studio to-dos the team should tick off today or this week (invoices, bookings, renewals, emails): add them with priority_board "admin" and a due_date.',
   'Delivery: projects in post have a delivery_state (editing / revisions / approved = waiting on us, sent = waiting on the client, delivered). Keep it current with bsmnt_update_project delivery_state when the user tells you something was sent, came back with changes, was approved or delivered. Moving a project into post requires a delivery date: ask for it. When asked what to work on, start from this board.',
 ].join('\n');
 
