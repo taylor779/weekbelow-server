@@ -519,6 +519,7 @@ async function scenario(twice) {
     ok(c.note_by === 'John' && c.note_via === 'ai' && c.updated_by === 'Taylor' && c.reason === 'Client moved the shoot up' && eq(lastAi(), { tool: 'bsmnt_set_priority_note', item_ids: ['p:405'], agent: 'AI' }), 'the board reads both stamps; the hint still names the noted card');
     r = await call('bsmnt_set_priorities', { board: 'shoot', item_ids: ['p:405', 'p:401', 'p:402', 'p:403', 'p:404'], reason: { why: 1 } }); ok(r.err && /must be text/.test(r.text), 'a reason that is not text is refused');
     r = await call('bsmnt_set_priorities', { board: 'shoot', item_ids: ['p:405', 'p:401', 'p:402', 'p:403', 'p:404'], notes: { 'p:401': ['x'] } }); ok(r.err && /must be text/.test(r.text) && !proj(401).priority.note, 'a note that is not text is refused there too');
+    r = await call('bsmnt_set_priorities', { board: 'shoot', item_ids: ['p:405', 'p:401', 'p:402', 'p:403', 'p:404'], notes: Object.fromEntries(Array.from({ length: 101 }, (_, i) => ['p:' + (9000 + i), 'x'])) }); ok(r.err && /At most 100 notes/.test(r.text), 'more than 100 notes is refused before any lookup');
     s1 = stamps();
     const w6 = writes, n6 = broadcasts.length, f6 = state.activity.length;
     r = await call('bsmnt_set_priorities', { board: 'shoot', item_ids: ['p:405', 'p:401', 'p:402', 'p:403', 'p:404'], reason: 'Again' });

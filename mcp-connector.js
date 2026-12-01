@@ -1951,6 +1951,7 @@ module.exports = function mountMcpConnector(deps) {
         if (!refs) throw fail('item_ids must be a list.');
         if (refs.length > 100) throw fail('At most 100 items.');
         const noteArgs = a.notes && typeof a.notes === 'object' && !Array.isArray(a.notes) ? Object.entries(a.notes) : [];
+        if (noteArgs.length > 100) throw fail('At most 100 notes.'); // each one is looked up on every CAS try
         for (const [, v] of noteArgs) wallText(v, 'Each note');
         const reason = oneLine(wallText(a.reason, 'reason'), 140);
         let noted = 0, moved = [], touched = [];
