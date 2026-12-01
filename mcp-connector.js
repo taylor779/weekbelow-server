@@ -1681,7 +1681,7 @@ module.exports = function mountMcpConnector(deps) {
       inputSchema: {
         type: 'object', required: ['name'],
         properties: { ...agencyProp, project_id: { type: 'string', description: 'Optional project id or exact name' }, stage: { type: 'string', description: 'e.g. Pre-Production, Production, Post Production' },
-          name: { type: 'string' }, assignee_member_id: { type: 'string' }, due_date: { type: 'string' }, notes: { type: 'string' },
+          name: { type: 'string', description: 'May show on the studio wall. ' + WALL_RULE }, assignee_member_id: { type: 'string' }, due_date: { type: 'string' }, notes: { type: 'string' },
           priority_board: { type: 'string', enum: BOARDS, description: 'Loose tasks only, needs manage projects: put it on that Priority Board, ranked last ("admin" = studio to-dos for today / this week: give a due_date). Its name shows on the wall. ' + WALL_RULE } },
       },
       async run(a, ctx) {
@@ -1737,7 +1737,7 @@ module.exports = function mountMcpConnector(deps) {
       description: 'Edit a task: tick it done or not, rename, reassign, change due date or notes. Pass project_id for a project task (task ids: next_tasks in bsmnt_get_priorities, or bsmnt_get_project); leave it out for a loose studio task.',
       inputSchema: {
         type: 'object', required: ['task_id'],
-        properties: { ...agencyProp, task_id: { type: 'string' }, project_id: { type: 'string' }, name: { type: 'string' }, done: { type: 'boolean' },
+        properties: { ...agencyProp, task_id: { type: 'string' }, project_id: { type: 'string' }, name: { type: 'string', description: 'May show on the studio wall. ' + WALL_RULE }, done: { type: 'boolean' },
           assignee_member_id: { type: 'string', description: 'Member id, or "" to unassign' }, due_date: { type: 'string' }, notes: { type: 'string' },
           priority_board: { type: 'string', enum: BOARDS.concat(['none']), description: 'Loose tasks only, needs manage projects: move it to that Priority Board (it leaves the others); "none" takes it off. Its name shows on the wall. ' + WALL_RULE } },
       },
@@ -1881,7 +1881,7 @@ module.exports = function mountMcpConnector(deps) {
     {
       name: 'bsmnt_add_client_request', title: 'Add client request', annotations: RW,
       description: 'Add a client request to a project (“Client has asked for…”), optionally assigned to a team member. Shows on the project and its dashboard tile.',
-      inputSchema: { type: 'object', required: ['project_id', 'text'], properties: { ...agencyProp, ...projectProp, text: { type: 'string' }, assignee_member_id: { type: 'string' } } },
+      inputSchema: { type: 'object', required: ['project_id', 'text'], properties: { ...agencyProp, ...projectProp, text: { type: 'string', description: 'May show on the studio wall. ' + WALL_RULE }, assignee_member_id: { type: 'string' } } },
       async run(a, ctx) {
         const st = await studio(ctx, a.agency_id);
         const text = clean(a.text, 1000).trim();
@@ -1957,7 +1957,12 @@ module.exports = function mountMcpConnector(deps) {
         let noted = 0, moved = [], touched = [];
         const result = await writeProjects(st, 'projects,tasks,activity,deleted_projects', (row) => {
           noted = 0; moved = []; touched = [];
-          const keys = refs.map(ref => findItem(row, ref, b).key);
+          const items = refs.map(ref => findItem(row, ref, b));
+          for (const it of items) { // a loose task sits on one board: moving it is bsmnt_update_task's job
+            const other = it.kind === 'task' && BOARDS.find(o => o !== b && taskOnBoard(it.x, o));
+            if (other) throw fail('Task “' + it.x.name + '” is on the ' + other + ' board. Move it with bsmnt_update_task priority_board "' + b + '" first.');
+          }
+          const keys = items.map(i => i.key);
           const order = keys.filter((k, i) => keys.indexOf(k) === i);
           const notes = new Map(noteArgs.map(([ref, v]) => [findItem(row, ref, b).key, clean(v, 300).trim()]));
           // Stamp only what moved (spec 1.2): items in a longest common subsequence of the old and new

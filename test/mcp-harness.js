@@ -281,6 +281,8 @@ async function scenario(twice) {
     ok(r.data.shoot.map(x => x.kind + ':' + x.rank).slice(0, 2).join() === 'project:1,task:2' && r.data.edit.every(x => x.kind === 'project'), 'task on shoot ' + JSON.stringify(r.data.shoot.map(x => [x.kind, x.id, x.rank])));
     r = await call('bsmnt_set_priorities', { board: 'shoot', item_ids: [btid, '201'], notes: { [btid]: 'Before Thursday' } });
     ok(!r.err && r.data.shoot[0].id === btid && r.data.shoot[0].note === 'Before Thursday', 'task to top');
+    r = await call('bsmnt_set_priorities', { board: 'edit', item_ids: [btid] });
+    ok(r.err && /on the shoot board/.test(r.text) && (state.tasks.find(t => t.id === btid).priority || {}).edit == null, 'a task on shoot is not also ranked on edit ' + r.text.slice(0, 120));
     r = await call('bsmnt_set_priorities', { board: 'shoot', item_ids: [] });
     ok(!r.err && r.data.shoot.some(x => x.id === btid && x.rank === null), 'task stays unranked on board');
     r = await call('bsmnt_add_task', { name: 'Loose, not on board' });
