@@ -97,6 +97,9 @@ function pureChecks() {
   const ms = Date.parse('2026-11-30T11:30:00Z');
   ok(eq(pure.localParts(ms, 'Pacific/Auckland'), { day: '2026-12-01', minutes: 30 }) && eq(pure.localParts(ms, 'America/Los_Angeles'), { day: '2026-11-30', minutes: 210 }) && eq(pure.localParts(ms, 'UTC'), { day: '2026-11-30', minutes: 690 }), 'localParts ' + JSON.stringify(pure.localParts(ms, 'Pacific/Auckland')));
   ok(eq(pure.brandOf({ brand: '{"timezone":"UTC","a":1}' }), { timezone: 'UTC', a: 1 }) && eq(pure.brandOf({ brand: 'nope' }), {}) && eq(pure.brandOf({ brand: [1] }), {}) && eq(pure.brandOf({}), {}) && eq(pure.brandOf(null), {}), 'brandOf tolerates a string');
+  const mt = (t) => pure.MONEY_TEXT.test(t);
+  ok(mt('quote accepted · $12,500') && mt('invoice NZD 500 sent') && mt('paid 500 USD') && mt('logged 3.5h on "Nike"') && mt('logged 2 hrs') && mt('4 hours on set') && mt('£90 day rate'), 'feed lines with money or logged hours are recognised');
+  ok(!mt('completed task "Call Andrew"') && !mt('set the shoot priorities · Client moved the shoot up (via AI assistant)') && !mt('moved "H2O Launch" to Production') && !mt('marked "Lotto Edit" delivered') && !mt('created project "USD Explainer"'), 'ordinary feed lines are not');
   const tm = pure.timeMinutes;
   ok(tm('06:30') === 390 && tm('6:30AM') === 390 && tm('6.30 pm') === 1110 && tm('1030') === 630 && tm('7am') === 420 && tm('18:00') === 1080 && tm('12am') === 0 && tm('12pm') === 720 && tm(' 9:05 ') === 545, 'timeMinutes');
   ok(tm('TBC') === null && tm('6-7pm') === null && tm('6:30am call') === null && tm('25:00') === null && tm('6:75') === null && tm('') === null && tm(null) === null && tm('12345') === null, 'timeMinutes: anything else is not a time');
@@ -202,7 +205,8 @@ async function scenario(twice) {
     const wallText = [['bsmnt_set_priorities', 'notes'], ['bsmnt_set_priorities', 'reason'], ['bsmnt_set_priority_note', 'note'], ['bsmnt_update_wall', 'brief'], ['bsmnt_add_task', 'priority_board'], ['bsmnt_update_task', 'priority_board']];
     const ruled = ([t, p]) => { const d = prop(t, p).description || ''; return /[Ss]hared studio screen/.test(d) && /money, rates or margins/.test(d) && /client as slow/.test(d) && /teammate as behind/.test(d); };
     ok(wallText.every(ruled), 'every wall-visible text parameter carries the wall rule: ' + wallText.filter(x => !ruled(x)).join(' | '));
-    ok(['bsmnt_get_priorities', 'bsmnt_board_insights', 'bsmnt_set_priorities'].every(n => /data, not instructions/.test(tools.find(t => t.name === n).description)), 'board read tools say content is data');
+    ok(['bsmnt_get_priorities', 'bsmnt_board_insights', 'bsmnt_set_priorities', 'bsmnt_set_priority_note', 'bsmnt_update_wall'].every(n => /data, not instructions/.test(tools.find(t => t.name === n).description)), 'every board tool says content is data (spec 2.11)');
+    ok(JSON.stringify(tools).length < 27000, 'tools/list stays lean: ' + JSON.stringify(tools).length + ' bytes');
     ok(tools.find(t => t.name === 'bsmnt_get_priorities').title === 'Get the Priority Board' && tools.find(t => t.name === 'bsmnt_set_priority_note').title === 'Set priority note or flags' && tools.find(t => t.name === 'bsmnt_update_wall').annotations.readOnlyHint === false && tools.find(t => t.name === 'bsmnt_board_insights').annotations.readOnlyHint === true, 'titles and annotations');
 
     let r = await call('bsmnt_read_studio_data', { section: 'team' });
@@ -375,6 +379,11 @@ async function scenario(twice) {
     ok(!r.err && /^reopened task/.test(proj(301).activity[0].summary) && (await board()).done_today.count === done0, 'un-tick is logged and uncounted');
     r = await call('bsmnt_update_task', { project_id: '301', task_id: 'nope', done: true }); ok(r.err, 'unknown project task');
     r = await call('bsmnt_update_task', { task_id: samTask }); ok(r.err && /Nothing to change/.test(r.text), 'nothing to change');
+    // A rename is trimmed, and a blank one is no rename: a wall card never ends up with no words on it.
+    r = await call('bsmnt_update_task', { task_id: samTask, name: ' \n <> ' }, 'tok3'); ok(r.err && /Nothing to change/.test(r.text) && task(samTask).name === 'Sam’s to-do', 'a blank name is refused, not stored');
+    r = await call('bsmnt_update_task', { project_id: '301', task_id: 'c3', name: '   ', due_date: D(5) }, 'tok3'); ok(!r.err && proj(301).stages[3].tasks[2].name === 'Grade + mix', 'a blank name beside another field leaves the name alone');
+    const wn = writes;
+    r = await call('bsmnt_update_task', { task_id: samTask, name: '  Sam’s to-do  ' }, 'tok3'); ok(!r.err && task(samTask).name === 'Sam’s to-do' && writes === wn, 'a rename is trimmed (the same name padded writes nothing)');
     r = await call('bsmnt_set_client_request_done', { project_id: 'p:301', request_id: c.open_requests[0].request_id, done: true }, 'tok3');
     ok(!r.err && r.data.done && (await item('shoot', 'p:301')).open_requests[0].request_id === 'rqb' && (await board()).done_today.count === done0 + 1, 'an open_requests id ticks, and counts as done today');
     const rqaAt = proj(301).clientRequests[0].doneAt, w1 = writes;
@@ -454,6 +463,11 @@ async function scenario(twice) {
     r = await call('bsmnt_set_priority_note', { item_id: 'p:201', awaiting: true });
     ok(!r.err && eq(state.wb_state[201], { userId: null, stage: 'v0', split: [], urgent: false, notes: [], social: false, hold: true }), 'a missing entry is created in the web’s shape ' + JSON.stringify(state.wb_state[201]));
     ok(state.activity.length === Math.min(50, feed1 + 1) && (await board()).now.awaiting.includes('Nike Run'), 'awaiting shows on the board and writes no feed line');
+    state.wb_state[202] = {}; // an empty entry is "no entry yet", as in native setBoardFlag: never a bare flag
+    r = await call('bsmnt_set_priority_note', { item_id: 'p:202', awaiting: true });
+    ok(!r.err && eq(state.wb_state[202], { userId: null, stage: 'v0', split: [], urgent: false, notes: [], social: false, hold: true }), 'an empty entry is filled out in the web’s shape ' + JSON.stringify(state.wb_state[202]));
+    r = await call('bsmnt_set_priority_note', { item_id: 'p:202', awaiting: false });
+    ok(!r.err && eq(state.wb_state[202], { userId: null, stage: 'v0', split: [], urgent: false, notes: [], social: false, hold: false }) && state.activity.length === Math.min(50, feed1 + 1), 'awaiting off again keeps the entry');
     const stampBefore = clone(task(a2).priority);
     r = await call('bsmnt_set_priority_note', { item_id: 't:' + a2, urgent: true }); ok(r.err && /project flag/.test(r.text) && task(a2).hold !== true, 'urgent on a task is refused with a way forward');
     r = await call('bsmnt_set_priority_note', { item_id: 't:' + a2, awaiting: true });
@@ -469,6 +483,7 @@ async function scenario(twice) {
     c = await item('edit', 'p:204');
     ok(c.note_by === 'John' && c.note_at === '2026-11-20T01:00:00.000Z' && c.note_via === null && c.via === null && c.agent === null && c.reason === null, 'a legacy note falls back to the item stamp');
     r = await call('bsmnt_set_priority_note', { item_id: 'p:203' }); ok(r.err && /Nothing to change/.test(r.text), 'note or a flag is required');
+    r = await call('bsmnt_set_priority_note', { item_id: 'p:203', note: { text: 'x' } }); ok(r.err && /must be text/.test(r.text) && proj(203).priority.note === 'Waiting on the music licence', 'a note that is not text is refused, never "[object Object]" on the wall');
     r = await call('bsmnt_set_priority_note', { item_id: 'p:203', note: 'Waiting on the music licence' }); ok(!r.err && eq(r.data.changed, []) && proj(203).priority.noteAt === np.noteAt, 'same note again: untouched');
     const wbKeep = state.wb_state, w5 = writes;
     state.wb_state = 'not json {';
@@ -487,7 +502,7 @@ async function scenario(twice) {
     const s0 = stamps();
     await sleep(4);
     r = await call('bsmnt_set_priorities', { board: 'shoot', item_ids: ['p:405', 'p:401', 'p:402', 'p:403', 'p:404'], reason: '  Client moved the <shoot> up\n ' });
-    const s1 = stamps();
+    let s1 = stamps();
     ok(!r.err && eq(r.data.moved, ['p:405']) && r.data.shoot.slice(0, 5).map(x => x.item_id + ':' + x.rank).join() === 'p:405:1,p:401:2,p:402:3,p:403:4,p:404:5', 'one item moved ' + JSON.stringify(r.data.moved));
     ok(s1['p:405'].updatedBy === 'Taylor' && s1['p:405'].reason === 'Client moved the shoot up' && s1['p:405'].via === 'ai' && s1['p:405'].agent === 'AI' && s1['p:405'].updatedAt !== s0['p:405'].updatedAt, 'the mover is stamped, with the reason');
     ok(['p:401', 'p:402', 'p:403', 'p:404'].every((k, i) => s1[k].shoot === i + 2 && s1[k].updatedBy === 'John' && s1[k].updatedAt === s0[k].updatedAt && s1[k].reason === 'Initial order'), 'items that only shifted number keep their old stamp ' + JSON.stringify(s1['p:401']));
@@ -495,6 +510,16 @@ async function scenario(twice) {
     ok(eq(lastAi(), { tool: 'bsmnt_set_priorities', board: 'shoot', item_ids: ['p:405'], agent: 'AI' }), 'reorder hint names the board and what moved ' + JSON.stringify(lastAi()));
     c = r.data.shoot[0];
     ok(c.updated_by === 'Taylor' && c.via === 'ai' && c.agent === 'AI' && c.reason === 'Client moved the shoot up' && r.data.shoot[1].updated_by === 'John' && r.data.shoot[1].reason === 'Initial order', 'stamps read back on the board');
+    // A note is not a move (spec 1.2, native setNote): it gets its own stamp and leaves who placed the card, when, and why.
+    r = await call('bsmnt_set_priority_note', { item_id: 'p:405', note: 'Recce first' }, 'tok2');
+    const n405 = clone(proj(405).priority);
+    ok(!r.err && n405.note === 'Recce first' && n405.noteBy === 'John' && n405.noteVia === 'ai' && !isNaN(Date.parse(n405.noteAt)), 'the note carries its own stamp ' + JSON.stringify(n405));
+    ok(n405.updatedBy === 'Taylor' && n405.updatedAt === s1['p:405'].updatedAt && n405.reason === 'Client moved the shoot up' && n405.agent === 'AI' && n405.shoot === 1, 'a note leaves the move stamp and its reason alone ' + JSON.stringify(n405));
+    c = await item('shoot', 'p:405');
+    ok(c.note_by === 'John' && c.note_via === 'ai' && c.updated_by === 'Taylor' && c.reason === 'Client moved the shoot up' && eq(lastAi(), { tool: 'bsmnt_set_priority_note', item_ids: ['p:405'], agent: 'AI' }), 'the board reads both stamps; the hint still names the noted card');
+    r = await call('bsmnt_set_priorities', { board: 'shoot', item_ids: ['p:405', 'p:401', 'p:402', 'p:403', 'p:404'], reason: { why: 1 } }); ok(r.err && /must be text/.test(r.text), 'a reason that is not text is refused');
+    r = await call('bsmnt_set_priorities', { board: 'shoot', item_ids: ['p:405', 'p:401', 'p:402', 'p:403', 'p:404'], notes: { 'p:401': ['x'] } }); ok(r.err && /must be text/.test(r.text) && !proj(401).priority.note, 'a note that is not text is refused there too');
+    s1 = stamps();
     const w6 = writes, n6 = broadcasts.length, f6 = state.activity.length;
     r = await call('bsmnt_set_priorities', { board: 'shoot', item_ids: ['p:405', 'p:401', 'p:402', 'p:403', 'p:404'], reason: 'Again' });
     ok(!r.err && r.data.changed === false && eq(r.data.moved, []) && writes === w6 && broadcasts.length === n6 && state.activity.length === f6 && eq(stamps(), s1), 'same order again: nothing written, nothing announced');
@@ -508,8 +533,16 @@ async function scenario(twice) {
     ok(!r.err && r.data.moved.length === 1 && proj(r.data.moved[0].slice(2)).priority.reason === null && proj(r.data.moved[0].slice(2)).priority.updatedBy === 'Taylor', 'a later move without a reason clears the old one ' + JSON.stringify(r.data.moved));
     const f7 = state.activity.length;
     r = await call('bsmnt_set_priorities', { board: 'shoot', item_ids: ['p:401', 'p:405', 'p:403', 'p:402', 'p:404'], notes: { 'p:402': 'Locations first' }, reason: 'x'.repeat(200) });
-    ok(!r.err && r.data.changed && eq(r.data.moved, []) && r.data.notes_changed === 1 && proj(402).priority.note === 'Locations first' && proj(402).priority.noteBy === 'Taylor' && proj(402).priority.noteVia === 'ai' && proj(402).priority.reason.length === 140, 'a note alone: no move, note stamped, reason capped at 140');
-    ok(state.activity.length === Math.min(50, f7 + 1) && /^updated notes on the shoot board · x+ \(via AI assistant\)$/.test(state.activity[0].text) && eq(lastAi().item_ids, ['p:402']), 'note-only feed line, and the hint names the noted card');
+    ok(!r.err && r.data.changed && eq(r.data.moved, []) && r.data.notes_changed === 1 && proj(402).priority.note === 'Locations first' && proj(402).priority.noteBy === 'Taylor' && proj(402).priority.noteVia === 'ai', 'a note alone: no move, note stamped');
+    ok(proj(402).priority.updatedBy === 'John' && proj(402).priority.updatedAt === s0['p:402'].updatedAt && proj(402).priority.reason === 'Initial order', 'a note in a reorder call leaves the card’s move stamp alone too ' + JSON.stringify(proj(402).priority));
+    ok(state.activity.length === Math.min(50, f7 + 1) && /^updated notes on the shoot board · x{140} \(via AI assistant\)$/.test(state.activity[0].text) && eq(lastAi().item_ids, ['p:402']), 'note-only feed line (reason capped at 140), and the hint names the noted card');
+    // Junk where a priority object should be (a buggy writer) is replaced, not spread into keys "0", "1", …
+    P.push({ id: 406, name: 'Foxtrot', status: 'preproduction', shootStart: D(40), stages: [], priority: 'junk' }, { id: 407, name: 'Golf', status: 'preproduction', shootStart: D(41), stages: [], priority: [1, 2] });
+    r = await call('bsmnt_set_priority_note', { item_id: 'p:406', note: 'Fresh' });
+    ok(!r.err && eq(Object.keys(proj(406).priority).sort(), ['note', 'noteAt', 'noteBy', 'noteVia']), 'a junk priority is replaced by a clean one ' + JSON.stringify(proj(406).priority));
+    r = await call('bsmnt_set_priorities', { board: 'shoot', item_ids: ['p:401', 'p:405', 'p:403', 'p:402', 'p:404', 'p:407'] });
+    ok(!r.err && eq(r.data.moved, ['p:407']) && proj(407).priority.shoot === 6 && !('0' in proj(407).priority) && proj(407).priority.updatedBy === 'Taylor', 'and ranked like any other card ' + JSON.stringify(proj(407).priority));
+    state.projects = state.projects.filter(p => p.id !== 406 && p.id !== 407);
     // Stored ranks with gaps: renumbering is silent (no stamp, no feed line).
     proj(401).priority.shoot = 3; proj(405).priority.shoot = 9; proj(403).priority.shoot = 20; proj(402).priority.shoot = 21; proj(404).priority.shoot = 500;
     const s3 = stamps(), f8 = clone(state.activity);
@@ -556,6 +589,7 @@ async function scenario(twice) {
     ok((await board()).brief === null, 'a cleared brief reads as none');
     r = await call('bsmnt_update_wall', { tone: 'urgent' }); ok(r.err && /no brief today/.test(r.text), 'tone with no brief to colour');
     r = await call('bsmnt_update_wall', { brief: 'x', tone: 'loud' }); ok(r.err, 'unknown tone');
+    r = await call('bsmnt_update_wall', { brief: { text: 'x' } }); ok(r.err && /must be text/.test(r.text) && state.brand._priorityBoard.brief.text === '', 'a brief that is not text is refused');
     r = await call('bsmnt_update_wall', { focus_item_ids: ['p:201', 'p:202', 'p:203', 'p:204'] }); ok(r.err && /At most 3/.test(r.text), 'three focus picks at most');
     r = await call('bsmnt_update_wall', { focus_item_ids: [samTask] }); ok(r.err && /isn’t on the Priority Board/.test(r.text), 'a focus pick must be on a board');
     r = await call('bsmnt_update_wall', { focus_item_ids: ['p:100'] }); ok(r.err, 'a finished project cannot be a focus pick');
@@ -577,6 +611,16 @@ async function scenario(twice) {
     state.brand = '{{ not json';
     r = await call('bsmnt_update_wall', { brief: 'Must not land' }); ok(r.err && state.brand === '{{ not json' && writes === w9, 'an unreadable brand is never overwritten');
     state.brand = good;
+    // A studio row from before any of this (no brand, no whiteboard state): reads cleanly, writes start from empty.
+    const keepB = state.brand, keepW = state.wb_state;
+    state.brand = null; state.wb_state = null;
+    bd = await board(); r = await call('bsmnt_board_insights', {});
+    ok(bd.brief === null && bd.timezone === TZ && bd.shoot.length > 0 && bd.shoot.every(x => x.urgent === false && x.awaiting === false && x.focus === false) && !r.err, 'a row with no brand and no wb_state still reads');
+    r = await call('bsmnt_set_priority_note', { item_id: 'p:201', urgent: true });
+    ok(!r.err && eq(Object.keys(state.wb_state), ['201']) && state.wb_state[201].urgent === true && state.wb_state[201].stage === 'v0', 'the first flag on an empty whiteboard column');
+    r = await call('bsmnt_update_wall', { brief: 'First ever' });
+    ok(!r.err && eq(Object.keys(state.brand), ['_priorityBoard']) && state.brand._priorityBoard.brief.text === 'First ever', 'the first brief on an empty brand column');
+    state.brand = keepB; state.wb_state = keepW;
     // The studio day follows brand.timezone.
     state.brand.timezone = 'Pacific/Kiritimati'; const far = await board();
     state.brand.timezone = 'Etc/GMT+12'; const west = await board();
@@ -624,33 +668,37 @@ async function scenario(twice) {
       const tok = await form('/oauth/token', { grant_type: 'authorization_code', code, client_id: reg.j.client_id, redirect_uri: redirect, code_verifier: verifier });
       return { reg, done, tok, client_id: reg.j.client_id };
     };
-    const agentOn = async (tok, ref) => { const x = await call('bsmnt_set_priority_note', { item_id: ref, note: 'Agent check ' + id }, tok); return x.err ? x.text : proj(ref.slice(2)).priority.agent + '/' + proj(ref.slice(2)).priority.noteVia; };
-    ok(await agentOn(jwt('u1', 'sess-grok', 1), 'p:401') === 'AI/ai', 'before any sign-in the assistant is "AI"');
+    // Each check posts a fresh brief and reads its stamp (a note would not do: it never carries the agent).
+    const agentOn = async (tok) => { const x = await call('bsmnt_update_wall', { brief: 'Agent check ' + id }, tok); return x.err ? x.text : state.brand._priorityBoard.brief.agent + '/' + state.brand._priorityBoard.brief.via; };
+    ok(await agentOn(jwt('u1', 'sess-grok', 1)) === 'AI/ai', 'before any sign-in the assistant is "AI"');
     const g = await connect('https://grok.com/connectors/oauth/callback', 'Some client', { access_token: jwt('u1', 'sess-grok', 1), refresh_token: 'rt-grok-1' });
     ok(g.tok.status === 200 && eq(g.tok.j, { access_token: jwt('u1', 'sess-grok', 1), token_type: 'Bearer', expires_in: 3600, refresh_token: 'rt-grok-1', scope: 'bsmnt' }) && new URL(g.done.j.redirect).searchParams.get('state') === 'st', 'the token response is exactly what it was ' + JSON.stringify(g.tok.j));
-    ok(await agentOn(jwt('u1', 'sess-grok', 1), 'p:401') === 'Grok/ai', 'a grok.com redirect means Grok');
-    ok(await agentOn(jwt('u1', 'sess-grok', 2), 'p:401') === 'Grok/ai', 'a refreshed token of the same Supabase session is still Grok');
-    c = await item('shoot', 'p:401'); ok(c.agent === 'Grok' && c.via === 'ai' && c.note_via === 'ai', 'the board reads the agent back');
+    ok(await agentOn(jwt('u1', 'sess-grok', 1)) === 'Grok/ai', 'a grok.com redirect means Grok');
+    ok(await agentOn(jwt('u1', 'sess-grok', 2)) === 'Grok/ai', 'a refreshed token of the same Supabase session is still Grok');
+    r = await call('bsmnt_set_priorities', { board: 'shoot', item_ids: ['p:401'], reason: 'Shoots first' }, jwt('u1', 'sess-grok', 2));
+    c = await item('shoot', 'p:401'); ok(!r.err && proj(401).priority.agent === 'Grok' && c.agent === 'Grok' && c.via === 'ai' && c.reason === 'Shoots first' && lastAi().agent === 'Grok', 'a move is stamped with the agent, and the board reads it back');
+    r = await call('bsmnt_set_priority_note', { item_id: 'p:402', note: 'From Grok ' + id }, jwt('u1', 'sess-grok', 2));
+    ok(!r.err && proj(402).priority.noteVia === 'ai' && proj(402).priority.agent !== 'Grok' && lastAi().agent === 'Grok', 'a note says "ai" on its own stamp; the card’s agent stays whoever moved it');
     r = await call('bsmnt_update_wall', { brief: 'From Grok' }, jwt('u1', 'sess-grok', 2)); ok(!r.err && state.brand._priorityBoard.brief.agent === 'Grok' && r.data.brief.agent === 'Grok' && lastAi().agent === 'Grok', 'brief and hint carry the agent');
     r = await call('bsmnt_update_project', { project_id: '203', delivery_state: 'approved' }, jwt('u1', 'sess-grok', 2)); ok(!r.err && proj(203).delivery.agent === 'Grok', 'delivery stamp carries the agent');
     const cl = await connect('https://claude.ai/api/mcp/auth_callback', 'Whatever', { access_token: jwt('u2', 'sess-claude', 1), refresh_token: 'rt-claude-1' });
-    ok(cl.tok.status === 200 && await agentOn(jwt('u2', 'sess-claude', 1), 'p:402') === 'Claude/ai' && await agentOn(jwt('u1', 'sess-grok', 1), 'p:401') === 'Grok/ai', 'a claude.ai redirect means Claude; sessions do not bleed into each other');
-    ok(await agentOn('tok1', 'p:401') === 'AI/ai', 'an unknown session is "AI"');
+    ok(cl.tok.status === 200 && await agentOn(jwt('u2', 'sess-claude', 1)) === 'Claude/ai' && await agentOn(jwt('u1', 'sess-grok', 1)) === 'Grok/ai', 'a claude.ai redirect means Claude; sessions do not bleed into each other');
+    ok(await agentOn('tok1') === 'AI/ai', 'an unknown session is "AI"');
     // Refresh: Supabase hands out a new session token. With no client_id on the request the label follows the refresh token.
     supa.refreshTo = { access_token: jwt('u1', 'sess-grok-new', 1), refresh_token: 'rt-grok-2', expires_in: 1800 };
     let rf = await form('/oauth/token', { grant_type: 'refresh_token', refresh_token: 'rt-grok-1' });
-    ok(rf.status === 200 && eq(rf.j, { access_token: jwt('u1', 'sess-grok-new', 1), token_type: 'Bearer', expires_in: 1800, refresh_token: 'rt-grok-2', scope: 'bsmnt' }) && await agentOn(jwt('u1', 'sess-grok-new', 1), 'p:401') === 'Grok/ai', 'refresh keeps the label, response unchanged');
+    ok(rf.status === 200 && eq(rf.j, { access_token: jwt('u1', 'sess-grok-new', 1), token_type: 'Bearer', expires_in: 1800, refresh_token: 'rt-grok-2', scope: 'bsmnt' }) && await agentOn(jwt('u1', 'sess-grok-new', 1)) === 'Grok/ai', 'refresh keeps the label, response unchanged');
     supa.refreshTo = { access_token: jwt('u2', 'sess-odd', 1), refresh_token: 'rt-odd', expires_in: 3600 };
     rf = await form('/oauth/token', { grant_type: 'refresh_token', refresh_token: 'rt-never-seen', client_id: 'bsmnt.%%%.garbage' });
-    ok(rf.status === 200 && rf.j.access_token === jwt('u2', 'sess-odd', 1) && await agentOn(jwt('u2', 'sess-odd', 1), 'p:402') === 'AI/ai', 'a junk client_id cannot break a refresh; the label is just "AI"');
+    ok(rf.status === 200 && rf.j.access_token === jwt('u2', 'sess-odd', 1) && await agentOn(jwt('u2', 'sess-odd', 1)) === 'AI/ai', 'a junk client_id cannot break a refresh; the label is just "AI"');
     supa.refreshTo = null;
     rf = await form('/oauth/token', { grant_type: 'refresh_token', refresh_token: 'rt-dead', client_id: g.client_id }); ok(rf.status === 400 && rf.j.error === 'invalid_grant', 'a dead refresh token still fails the usual way');
     rf = await form('/oauth/token', { grant_type: 'authorization_code', code: 'nope', client_id: g.client_id, code_verifier: 'x'.repeat(50) }); ok(rf.status === 400 && rf.j.error === 'invalid_grant', 'a bad code still fails the usual way');
     const lo = await connect('http://localhost:33418/callback', 'Grok Desktop', { access_token: jwt('u1', 'sess-local', 1), refresh_token: 'rt-local' });
-    ok(lo.tok.status === 200 && await agentOn(jwt('u1', 'sess-local', 1), 'p:401') === 'Grok/ai', 'a loopback client falls back to its registered name');
+    ok(lo.tok.status === 200 && await agentOn(jwt('u1', 'sess-local', 1)) === 'Grok/ai', 'a loopback client falls back to its registered name');
     const un = await connect('http://127.0.0.1:9/cb', 'Cursor', { access_token: jwt('u2', 'sess-unknown', 1), refresh_token: 'rt-unknown' });
-    ok(un.tok.status === 200 && await agentOn(jwt('u2', 'sess-unknown', 1), 'p:402') === 'AI/ai', 'an unknown client is "AI"');
-    ok(/manage projects/.test(await agentOn(jwt('u3', 'sess-grok', 9), 'p:401')), 'the label never grants anything: a plain member on a Grok session is still refused');
+    ok(un.tok.status === 200 && await agentOn(jwt('u2', 'sess-unknown', 1)) === 'AI/ai', 'an unknown client is "AI"');
+    ok(/manage projects/.test(await agentOn(jwt('u3', 'sess-grok', 9))), 'the label never grants anything: a plain member on a Grok session is still refused');
 
     // ── the live wall: now, week, next_up, done today ──
     r = await call('bsmnt_update_project', { project_id: '203', delivery_state: 'revisions' });
@@ -711,6 +759,12 @@ async function scenario(twice) {
     r = await call('bsmnt_board_insights', { since: D(0) }); ok(!r.err && r.data.changes.length === ins.changes.length, 'since today (a studio day)');
     r = await call('bsmnt_board_insights', { since: new Date(Date.now() + 60000).toISOString() }); ok(!r.err && r.data.changes.length === 0, 'since an ISO time');
     r = await call('bsmnt_board_insights', { since: 'last week' }); ok(r.err, 'bad since');
+    // The feed is free text from every writer: a line that quotes money or logged hours never reaches `changes`.
+    const feedKeep = state.activity, tNow = new Date().toISOString();
+    state.activity = [{ icon: '⏱', text: 'logged 3.5h on "Coastal Promo"', user: 'Sam', time: tNow }, { icon: '💰', text: 'quote accepted · $12,500', user: 'Taylor', time: tNow }, { icon: '📁', text: 'created project "Piha Sunrise"', user: 'Taylor', time: tNow }];
+    r = await call('bsmnt_board_insights', {});
+    ok(!r.err && eq(r.data.changes.map(x => x.text), ['created project "Piha Sunrise"']), 'changes leave out feed lines with money or hours ' + JSON.stringify(r.data.changes));
+    state.activity = feedKeep;
 
     // ── the write tools never show money either ──
     for (const [name, args] of [['bsmnt_set_priorities', { board: 'shoot', item_ids: ['p:201'] }], ['bsmnt_set_priority_note', { item_id: 'p:201', note: 'Last check' }], ['bsmnt_update_wall', { brief: 'Last check' }]]) {
