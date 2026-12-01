@@ -2066,7 +2066,7 @@ module.exports = function mountMcpConnector(deps) {
         focus_item_ids: { type: 'array', items: { type: 'string' }, maxItems: 3, description: 'item_ids from bsmnt_get_priorities' },
         show_item_id: { type: 'string', description: 'item_id of the card to open' },
         spotlight: { type: 'string', enum: SPOTLIGHTS, description: '"none" clears it' },
-        guest: { type: 'boolean', description: 'Guest mode on / off' },
+        guest: { type: 'boolean', description: 'true turns guest mode on (client names, notes and requests hidden for two hours). Walls ignore false: it can only be turned off at the wall' },
         seconds: { type: 'number', description: 'How long a shown card or spotlight stays: 10 to 300, default 90' } } },
       async run(a, ctx) {
         const st = await studio(ctx, a.agency_id);
